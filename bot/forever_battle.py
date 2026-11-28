@@ -177,12 +177,33 @@ def parse(line: str):
         except ValueError:
             return None
     if op in ("Q", "E", "M") and len(parts) >= 10:
-        # Q|E|M|id|unix|name|class|level|seconds|startLevel|sessionStart|zone
+        # Q|E|M|id|unix|name|class|level|seconds|startLevel|sessionStart|[deaths|achievements|]zone
         try:
-            return {"op": op, "id": parts[1], "ts": int(parts[2]), "name": parts[3],
-                    "class": parts[4], "level": int(parts[5]), "seconds": int(parts[6]),
-                    "start_level": int(parts[7]), "start": int(parts[8]),
-                    "zone": "|".join(parts[9:]).strip()}
+            ev = {"op": op, "id": parts[1], "ts": int(parts[2]), "name": parts[3],
+                  "class": parts[4], "level": int(parts[5]), "seconds": int(parts[6]),
+                  "start_level": int(parts[7]), "start": int(parts[8]), "deaths": 0, "achievements": 0}
+        except ValueError:
+            return None
+        if len(parts) >= 12 and parts[9].isdigit() and parts[10].isdigit():  # addon 0.5+
+            ev["deaths"], ev["achievements"] = int(parts[9]), int(parts[10])
+            ev["zone"] = "|".join(parts[11:]).strip()
+        else:
+            ev["zone"] = "|".join(parts[9:]).strip()
+        return ev
+    if op == "A" and len(parts) >= 9:
+        # A|id|unix|name|class|level|achievementID|points|title
+        try:
+            return {"op": "A", "id": parts[1], "ts": int(parts[2]), "name": parts[3],
+                    "class": parts[4], "level": int(parts[5]), "achievement": int(parts[6]),
+                    "points": int(parts[7]), "title": "|".join(parts[8:]).strip()}
+        except ValueError:
+            return None
+    if op == "D" and len(parts) >= 8:
+        # D|id|unix|name|class|level|killer|zone
+        try:
+            return {"op": "D", "id": parts[1], "ts": int(parts[2]), "name": parts[3],
+                    "class": parts[4], "level": int(parts[5]), "killer": parts[6].strip(),
+                    "zone": "|".join(parts[7:]).strip()}
         except ValueError:
             return None
     if op == "H" and len(parts) >= 6:
@@ -217,7 +238,39 @@ def exit_text(ev) -> str:
     zone = f"\n{html.escape(ev['zone'])}" if ev.get("zone") else ""
     return (f"<b>👋 {html.escape(ev['name'])} left the game</b>\n"
             f"{html.escape(class_label(ev['class']))} · <b>Level {ev['level']}</b>{zone}\n"
-            f"⏱ Played this session: <b>{duration_text(ev['seconds'])}</b>{levels}")
+            f"⏱ Played this session: <b>{duration_text(ev['seconds'])}</b>{levels}"
+            f"{session_extras(ev)}")
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def session_extras(ev) -> str:
+    bits = []
+    if ev.get("achievements"):
+        bits.append(f"🏆 {plural(ev['achievements'], 'achievement')}")
+    if ev.get("deaths"):
+        bits.append(f"💀 {plural(ev['deaths'], 'death')}")
+    return ("\n" + " · ".join(bits)) if bits else ""
+
+
+def achievement_text(ev) -> str:
+    points = f" ({ev['points']} points)" if ev.get("points") else ""
+    return (f"<b>🏆 {html.escape(ev['name'])} earned an achievement</b>\n"
+            f"<b>{html.escape(ev['title'])}</b>{points}\n"
+            f"{html.escape(class_label(ev['class']))} · Level {ev['level']}")
+
+
+def death_text(ev) -> str:
+    zone = f"\n📍 {html.escape(ev['zone'])}" if ev.get("zone") else ""
+    who = ev.get("killer", "")
+    if who in ("falling", "drowning", "fatigue", "fire", "lava", "slime", "the world"):
+        killer = f"\n☠ Died from <b>{html.escape(who)}</b>"
+    else:
+        killer = f"\n⚔️ Killed by <b>{html.escape(who)}</b>" if who else ""
+    return (f"<b>💀 {html.escape(ev['name'])} died</b>\n"
+            f"{html.escape(class_label(ev['class']))} · Level {ev['level']}{zone}{killer}")
 
 
 def sync_text(ev) -> str:
@@ -227,7 +280,7 @@ def sync_text(ev) -> str:
     zone = f"\n{html.escape(ev['zone'])}" if ev.get("zone") else ""
     return (f"<b>📍 {html.escape(ev['name'])}</b> · {html.escape(class_label(ev['class']))} "
             f"<b>Level {ev['level']}</b>{zone}\n"
-            f"⏱ Playing for {duration_text(ev['seconds'])}{levels}")
+            f"⏱ Playing for {duration_text(ev['seconds'])}{levels}{session_extras(ev)}")
 
 
 def display_name(name: str) -> str:
@@ -304,6 +357,17 @@ class App:
         if ev["op"] == "T":
             self.tg.send(self.chat_id, level_text(ev, test=True), silent=True)
             log.info("sent test for %s (%s)", ev["name"], source)
+            return
+        if ev["op"] in ("A", "D"):
+            text = achievement_text(ev) if ev["op"] == "A" else death_text(ev)
+            try:
+                self.tg.send(self.chat_id, text)
+            except Exception:
+                self.seen.discard(ev["id"])
+                raise
+            log.info("sent %s for %s (%s)", "achievement" if ev["op"] == "A" else "death", ev["name"], source)
+            self.update_roster(ev, announce=False)
+            self.set_current(ev)
             return
         if ev["op"] == "M":
             try:

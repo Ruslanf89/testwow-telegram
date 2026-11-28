@@ -1,4 +1,4 @@
--- TestWoW 0.4.1
+-- TestWoW 0.5.0
 --
 -- WoW addons cannot talk to the internet. This addon writes "FB1|..." lines into
 -- its SavedVariables file. A small program on this PC (forever_battle.py) watches
@@ -12,12 +12,14 @@
 --   FB1|H|version|name|class|level|zone                           login
 --   FB1|L|id|unix|name|class|level|zone                           level (or Sync)
 --   FB1|T|id|unix|name|class|level|zone                           test
---   FB1|Q|id|unix|name|class|level|seconds|startLevel|start|zone  Exit button: post now
---   FB1|M|id|unix|name|class|level|seconds|startLevel|start|zone  Sync button: status now
---   FB1|E|id|unix|name|class|level|seconds|startLevel|start|zone  any logout: post when WoW closes
+--   FB1|Q|...same fields as M...                  Exit button: post now
+--   FB1|M|id|unix|name|class|level|seconds|startLevel|start|deaths|achievements|zone  Sync: status now
+--   FB1|E|...same fields as M...                  any logout: post when WoW closes
+--   FB1|A|id|unix|name|class|level|achievementID|points|title    achievement
+--   FB1|D|id|unix|name|class|level|killer|zone                   death
 
 local PREFIX = "FB1|"
-local VERSION = "0.4.1"
+local VERSION = "0.5.0"
 
 TestWoWDB = TestWoWDB or {}
 
@@ -129,16 +131,23 @@ local function sessionInfo()
 	if type(s) ~= "table" or type(s.start) ~= "number" then
 		return 0, nil, 0
 	end
-	return math.max(0, time() - s.start), s.level, s.start
+	return math.max(0, time() - s.start), s.level, s.start, s.deaths or 0, s.achievements or 0
+end
+
+local function countInSession(field)
+	local s = sessions()[playerName()]
+	if type(s) == "table" then
+		s[field] = (s[field] or 0) + 1
+	end
 end
 
 -- Session summary line. op "Q" = Exit button (post now), "E" = any logout/exit/reload
 -- (the program posts it once the game has closed). Same session start = same session.
 local function sessionLine(op)
 	local name, class, level, zone = identity()
-	local seconds, startLevel, start = sessionInfo()
-	return string.format("%s%s|%s|%d|%s|%s|%d|%d|%d|%d|%s", PREFIX, op, newID(), time(), name, class, level,
-		seconds, startLevel or level, start, zone), seconds
+	local seconds, startLevel, start, deaths, achievements = sessionInfo()
+	return string.format("%s%s|%s|%d|%s|%s|%d|%d|%d|%d|%d|%d|%s", PREFIX, op, newID(), time(), name, class, level,
+		seconds, startLevel or level, start, deaths or 0, achievements or 0, zone), seconds
 end
 
 local function formatDuration(seconds)
@@ -230,11 +239,13 @@ local function askExit()
 end
 
 ------------------------------------------------------------------------
--- Popup on level-up: one click sends it.
+-- Level-ups, achievements and deaths are posted right away.
+-- WoW only writes the file on reload, so (auto mode, the default) the addon reloads
+-- a few seconds later, once out of combat. Events close together share one reload.
 ------------------------------------------------------------------------
 
-StaticPopupDialogs["TESTWOW_LEVEL"] = {
-	text = "TestWoW\n\nLevel %s! Send it to Telegram now?\n(This reloads the UI.)",
+StaticPopupDialogs["TESTWOW_SEND"] = {
+	text = "TestWoW\n\n%s\nSend it to Telegram now?\n(This reloads the UI.)",
 	button1 = "Send now",
 	button2 = "Later",
 	OnAccept = function()
@@ -249,6 +260,33 @@ StaticPopupDialogs["TESTWOW_LEVEL"] = {
 	preferredIndex = 3,
 }
 
+local sendScheduled = false
+
+local function postSoon(what)
+	if TestWoWDB.manual then
+		if not TestWoWDB.noPopup then
+			StaticPopup_Show("TESTWOW_SEND", what)
+		else
+			say(what .. " Saved. Click Sync or type /tw sync to send it.")
+		end
+		return
+	end
+	autoReloading = true
+	if inCombat() then
+		say(what .. " Sending to Telegram after combat...")
+	else
+		say(what .. " Sending to Telegram in a few seconds...")
+	end
+	if sendScheduled then
+		return -- one reload carries everything
+	end
+	sendScheduled = true
+	after(4, function()
+		sendScheduled = false
+		reloadNow()
+	end)
+end
+
 local function onLevelUp(level)
 	level = plainNumber(level, 0)
 	if level < 1 or TestWoWDB.lastLevel == level then
@@ -256,20 +294,71 @@ local function onLevelUp(level)
 	end
 	TestWoWDB.lastLevel = level
 	record("L", level)
-	if not TestWoWDB.manual then
-		-- Auto mode (default): reload by itself once out of combat, so the level is posted now.
-		autoReloading = true
-		if inCombat() then
-			say("Level " .. level .. "! Sending to Telegram after combat...")
-		else
-			say("Level " .. level .. "! Sending to Telegram in 3 seconds...")
-		end
-		after(3, reloadNow)
-	elseif not TestWoWDB.noPopup then
-		StaticPopup_Show("TESTWOW_LEVEL", tostring(level))
-	else
-		say("Level " .. level .. " saved. Click Sync or type /tw sync to send it.")
+	postSoon("Level " .. level .. "!")
+end
+
+-- FB1|A|id|unix|name|class|level|achievementID|points|title
+local function onAchievement(achievementID, alreadyEarned)
+	achievementID = plainNumber(achievementID, 0)
+	if achievementID < 1 or alreadyEarned == true or type(GetAchievementInfo) ~= "function" then
+		return -- alreadyEarned: the account had it already, so it is not new for this character
 	end
+	local ok, _, title, points = pcall(GetAchievementInfo, achievementID)
+	if not ok or type(title) ~= "string" or title == "" then
+		return
+	end
+	title = sanitize(title)
+	local name, class, level = identity()
+	remember(string.format("%sA|%s|%d|%s|%s|%d|%d|%d|%s", PREFIX, newID(), time(), name, class, level,
+		achievementID, plainNumber(points, 0), title))
+	countInSession("achievements")
+	postSoon("Achievement: " .. title .. "!")
+end
+
+-- Who hit us last, read from the combat log, so a death can say what killed us.
+local lastHit
+local ENVIRONMENT = {
+	Falling = "falling", Drowning = "drowning", Fatigue = "fatigue",
+	Fire = "fire", Lava = "lava", Slime = "slime",
+}
+
+local function onCombatLog()
+	if type(CombatLogGetCurrentEventInfo) ~= "function" then
+		return
+	end
+	local _, sub, _, _, sourceName, _, _, destGUID, _, _, _, arg12, arg13 = CombatLogGetCurrentEventInfo()
+	if type(sub) ~= "string" or type(destGUID) ~= "string" or destGUID ~= UnitGUID("player") then
+		return
+	end
+	if sub == "ENVIRONMENTAL_DAMAGE" then
+		lastHit = { who = ENVIRONMENT[arg12] or "the world", at = GetTime() }
+	elseif sub:find("_DAMAGE$") and type(sourceName) == "string" and sourceName ~= "" then
+		local spell
+		if sub == "SPELL_DAMAGE" or sub == "SPELL_PERIODIC_DAMAGE" or sub == "RANGE_DAMAGE" then
+			spell = type(arg13) == "string" and arg13 or nil
+		end
+		lastHit = { who = sourceName, spell = spell, at = GetTime() }
+	end
+end
+
+-- FB1|D|id|unix|name|class|level|killer|zone
+local function onDeath()
+	if UnitIsFeignDeath and UnitIsFeignDeath("player") then
+		return
+	end
+	local name, class, level, zone = identity()
+	local killer = ""
+	if lastHit and GetTime() - lastHit.at < 15 then
+		killer = lastHit.who
+		if lastHit.spell and lastHit.spell ~= "" and lastHit.spell ~= killer then
+			killer = killer .. " (" .. lastHit.spell .. ")"
+		end
+	end
+	lastHit = nil
+	remember(string.format("%sD|%s|%d|%s|%s|%d|%s|%s", PREFIX, newID(), time(), name, class, level,
+		sanitize(killer), zone))
+	countInSession("deaths")
+	postSoon("You died.")
 end
 
 -- If this client does not let an addon reload by itself, fall back to the one-click popup.
@@ -279,8 +368,8 @@ local function onBlocked(addon)
 	end
 	autoReloading = false
 	TestWoWDB.manual = true
-	say("This client blocks automatic reloads, so you'll get a one-click popup on level-up instead.")
-	StaticPopup_Show("TESTWOW_LEVEL", tostring(TestWoWDB.lastLevel or ""))
+	say("This client blocks automatic reloads, so you'll get a one-click popup instead.")
+	StaticPopup_Show("TESTWOW_SEND", "Your update is saved.")
 end
 
 ------------------------------------------------------------------------
@@ -508,8 +597,8 @@ local function help()
 	say("/tw exit - quit game + post session     /tw logout - log out + post session")
 	say("/tw show | hide - show/hide the bar     /tw lock | unlock - lock its position")
 	say("/tw reset - move the bar back to the top of the screen")
-	say("/tw auto - auto-send on level-up on/off (reloads the UI after combat)")
-	say("/tw popup - when auto is off: ask with a popup on level-up")
+	say("/tw auto - auto-send level-ups, achievements, deaths on/off (reloads after combat)")
+	say("/tw popup - when auto is off: ask with a popup instead")
 	say("/tw status")
 end
 
@@ -627,6 +716,18 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		onLevelUp(...)
 		return
 	end
+	if event == "COMBAT_LOG_EVENT_UNFILTERED" then
+		pcall(onCombatLog) -- some clients hide combat log values from addons; then no killer name
+		return
+	end
+	if event == "PLAYER_DEAD" then
+		onDeath()
+		return
+	end
+	if event == "ACHIEVEMENT_EARNED" then
+		onAchievement(...)
+		return
+	end
 	if event == "PLAYER_REGEN_ENABLED" then
 		frame:UnregisterEvent("PLAYER_REGEN_ENABLED")
 		if waitingForCombat then
@@ -643,3 +744,6 @@ frame:RegisterEvent("PLAYER_LOGOUT")
 frame:RegisterEvent("PLAYER_LEVEL_UP")
 frame:RegisterEvent("ADDON_ACTION_BLOCKED")
 frame:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+frame:RegisterEvent("PLAYER_DEAD")
+pcall(frame.RegisterEvent, frame, "ACHIEVEMENT_EARNED")
+pcall(frame.RegisterEvent, frame, "COMBAT_LOG_EVENT_UNFILTERED")

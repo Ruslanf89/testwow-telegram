@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: TestWoW
-## Notes: Send level-ups and play sessions to Telegram. /tw for commands.
-## Version: 0.4.1
+## Notes: Post level-ups, achievements, deaths and play sessions to Telegram. /tw for commands.
+## Version: 0.5.0
 ## Author: TestWoW
 ## SavedVariables: TestWoWDB
 

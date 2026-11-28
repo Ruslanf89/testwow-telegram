@@ -1,6 +1,6 @@
 # TestWoW: WoW Forever → Telegram
 
-Posts level-ups and play sessions from WoW Forever to the **FPV Battle forever** Telegram group.
+Posts level-ups, achievements, deaths and play sessions from WoW Forever to the **FPV Battle forever** Telegram group.
 
 ```
 TestWoW addon --writes--> SavedVariables\TestWoW.lua --read by--> forever_battle.py (background) --> Telegram
@@ -53,12 +53,18 @@ A small bar, `[Sync TG] [Exit] [...]`:
 Commands: `/tw sync`, `/tw test`, `/tw exit`, `/tw logout`, `/tw show`, `/tw hide`,
 `/tw lock`, `/tw unlock`, `/tw reset`, `/tw auto`, `/tw popup`, `/tw status`, `/tw help`.
 
-**Level-up while playing:** it's sent automatically. The addon waits until you're out
-of combat, then reloads the UI by itself (a short loading screen), and the group gets "⚔️ Level up".
+**While playing, posted automatically:**
+- ⚔️ **Level up**
+- 🏆 **Achievement:** the name and points (only ones new to the account)
+- 💀 **Death:** zone and what killed you (a mob, a player, falling, drowning…)
+
+The addon waits until you're out of combat, then reloads the UI by itself (a short
+loading screen). Events a few seconds apart share one reload.
 Turn it off with `/tw auto`; then a popup asks "Send now / Later" instead.
 
 **End of session:** when the game closes, the group gets one summary:
-*character, level, zone, time played this session, levels gained (e.g. +3, 27 → 30)*.
+*character, level, zone, time played this session, levels gained (e.g. +3, 27 → 30),
+achievements and deaths this session*.
 This works with the **Exit** button, ESC → Exit Game, or Alt+F4. The Exit button
 posts it right away. Otherwise it's posted a few seconds after WoW has closed.
 The session timer starts at login and keeps running through reloads.
