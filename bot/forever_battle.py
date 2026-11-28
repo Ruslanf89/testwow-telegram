@@ -612,8 +612,14 @@ class App:
                                            "/status - character I'm playing now\n"
                                            "/chatid - show this chat's id")
             except Exception as e:
-                log.warning("poll: %s", e)
+                self.poll_failures = getattr(self, "poll_failures", 0) + 1
+                if self.poll_failures == 1:
+                    log.warning("Telegram connection problem (%s); retrying quietly", e)
                 time.sleep(10)
+                continue
+            if getattr(self, "poll_failures", 0):
+                log.info("Telegram connection is back after %s failed tries", self.poll_failures)
+                self.poll_failures = 0
 
     # ---- main loop
 
@@ -640,16 +646,28 @@ class App:
         if self.cfg.get("commands", True):
             # Only ONE computer may listen for commands per bot (Telegram allows one reader).
             # getUpdates does not work while a webhook (e.g. the old Cloudflare worker) is set.
-            info = self.tg.call("getWebhookInfo")
-            if info.get("ok") and info["result"].get("url"):
-                log.info("removing old webhook %s so commands reach this program", info["result"]["url"])
-                self.tg.call("deleteWebhook")
+            try:
+                info = self.tg.call("getWebhookInfo")
+                if info.get("ok") and info["result"].get("url"):
+                    log.info("removing old webhook %s so commands reach this program", info["result"]["url"])
+                    self.tg.call("deleteWebhook")
+            except Exception as e:  # a network hiccup here must not stop the program
+                log.warning("webhook check skipped: %s", e)
             threading.Thread(target=self.poll_commands, daemon=True).start()
         else:
             log.info("commands are off on this PC (\"commands\": false); only posting")
 
         first = True
         while True:
+            try:
+                first = self.step(first)
+            except Exception:
+                # Never die: a network error or a half-written file is retried in a moment.
+                log.exception("error in main loop; continuing")
+                time.sleep(10)
+
+    def step(self, first: bool) -> bool:
+        if True:
             if not self.forever:
                 self.forever = find_forever_dir(self.cfg.get("wow_dir", ""))
                 if self.forever:
@@ -659,12 +677,12 @@ class App:
                 else:
                     log.warning("could not find the _forever_ folder; set wow_dir in config.json")
                     time.sleep(30)
-                    continue
+                    return first
             self.scan_saved(first)
             self.scan_chatlog()
             self.flush_sessions()
-            first = False
             time.sleep(1.5)
+            return False
 
 
 _instance_lock = None
@@ -723,10 +741,19 @@ def main():
         else:
             print("chat_id: not set (run the program, then send /chatid in your group)")
         return
-    try:
-        app.run()
-    except KeyboardInterrupt:
-        app.save()
+    def log_uncaught(kind, value, tb):
+        log.error("crash", exc_info=(kind, value, tb))
+    sys.excepthook = log_uncaught
+    threading.excepthook = lambda a: log.error("thread crash", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    while True:  # restart instead of quitting silently (pythonw has no window to show errors)
+        try:
+            app.run()
+        except KeyboardInterrupt:
+            app.save()
+            return
+        except Exception:
+            log.exception("crashed; restarting in 30 s")
+            time.sleep(30)
 
 
 if __name__ == "__main__":
