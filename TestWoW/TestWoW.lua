@@ -1,4 +1,4 @@
--- TestWoW 0.5.1
+-- TestWoW 0.5.2
 --
 -- WoW addons cannot talk to the internet. This addon writes "FB1|..." lines into
 -- its SavedVariables file. A small program on this PC (forever_battle.py) watches
@@ -19,7 +19,7 @@
 --   FB1|D|id|unix|name|class|level|killer|zone                   death
 
 local PREFIX = "FB1|"
-local VERSION = "0.5.1"
+local VERSION = "0.5.2"
 
 TestWoWDB = TestWoWDB or {}
 
@@ -175,7 +175,7 @@ local function reloadNow()
 		if not waitingForCombat then
 			waitingForCombat = true
 			frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-			say("In combat. Will send when combat ends.")
+			say("In combat. You'll get a one-click Send button when combat ends.")
 		end
 		return
 	end
@@ -297,7 +297,7 @@ StaticPopupDialogs["TESTWOW_SEND"] = {
 local sendScheduled = false
 
 local function postSoon(what)
-	if TestWoWDB.manual then
+	if not TestWoWDB.autoReload then
 		if not TestWoWDB.noPopup then
 			StaticPopup_Show("TESTWOW_SEND", what)
 		else
@@ -396,14 +396,23 @@ local function onDeath()
 end
 
 -- If this client does not let an addon reload by itself, fall back to the one-click popup.
-local function onBlocked(addon)
-	if addon ~= "TestWoW" or not autoReloading then
+local function onBlocked(addon, func)
+	if addon ~= "TestWoW" then
 		return
 	end
-	autoReloading = false
-	TestWoWDB.manual = true
-	say("This client blocks automatic reloads, so you'll get a one-click popup instead.")
-	StaticPopup_Show("TESTWOW_SEND", "Your update is saved.")
+	func = type(func) == "string" and func or "?"
+	TestWoWDB.blocked = TestWoWDB.blocked or {}
+	table.insert(TestWoWDB.blocked, date("%Y-%m-%d %H:%M:%S") .. " " .. func)
+	while #TestWoWDB.blocked > 10 do
+		table.remove(TestWoWDB.blocked, 1)
+	end
+	say("WoW blocked TestWoW from " .. func .. ". Please tell whoever set this up.")
+	if autoReloading then
+		autoReloading = false
+		TestWoWDB.autoReload = false
+		say("Automatic sending is off; you'll get a one-click Send popup instead.")
+		StaticPopup_Show("TESTWOW_SEND", "Your update is saved.")
+	end
 end
 
 ------------------------------------------------------------------------
@@ -621,9 +630,9 @@ local function status()
 	local name, class, level, zone = identity()
 	local seconds = sessionInfo()
 	say(string.format("v%s. %s, %s %d, %s. Session %s.", VERSION, name, class, level, zone, formatDuration(seconds)))
-	say(string.format("bar %s, locked %s, auto-send on level-up %s, popup when manual %s",
+	say(string.format("bar %s, locked %s, automatic sending %s, Send popup %s",
 		onOff(not TestWoWDB.hideBar), onOff(TestWoWDB.locked),
-		onOff(not TestWoWDB.manual), onOff(not TestWoWDB.noPopup)))
+		onOff(TestWoWDB.autoReload), onOff(not TestWoWDB.noPopup)))
 end
 
 local function help()
@@ -631,8 +640,8 @@ local function help()
 	say("/tw exit - exit or log out + post session (a normal exit posts it too)")
 	say("/tw show | hide - show/hide the bar     /tw lock | unlock - lock its position")
 	say("/tw reset - move the bar back to the top of the screen")
-	say("/tw auto - auto-send level-ups, achievements, deaths on/off (reloads after combat)")
-	say("/tw popup - when auto is off: ask with a popup instead")
+	say("/tw popup - one-click Send popup for level-ups, achievements, deaths on/off")
+	say("/tw auto - try sending without the popup (experimental, WoW usually blocks it)")
 	say("/tw status")
 end
 
@@ -671,9 +680,9 @@ SlashCmdList.TESTWOW = function(raw)
 		TestWoWDB.noPopup = not TestWoWDB.noPopup
 		say("Level-up popup " .. onOff(not TestWoWDB.noPopup) .. ".")
 	elseif text == "auto" or text == "autoreload" then
-		TestWoWDB.manual = not TestWoWDB.manual
-		say("Auto-send on level-up " .. onOff(not TestWoWDB.manual) .. "."
-			.. (TestWoWDB.manual and " Use Sync, or the popup." or ""))
+		TestWoWDB.autoReload = not TestWoWDB.autoReload
+		say("Automatic sending (no popup) " .. onOff(TestWoWDB.autoReload) .. "."
+			.. (TestWoWDB.autoReload and " Experimental: WoW Forever usually blocks it." or " You'll get a one-click Send popup."))
 	elseif text == "" or text == "status" then
 		status()
 		say("Type /tw help for commands.")
@@ -766,7 +775,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		frame:UnregisterEvent("PLAYER_REGEN_ENABLED")
 		if waitingForCombat then
 			waitingForCombat = false
-			reloadNow()
+			StaticPopup_Show("TESTWOW_SEND", "Combat is over.")
 		end
 	end
 end)

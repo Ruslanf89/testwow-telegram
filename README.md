@@ -46,21 +46,26 @@ A small bar, `[Sync TG] [Exit] [...]`:
 | | |
 |---|---|
 | **Sync TG** | Send my current level now (reloads the UI) |
-| **Exit** | Asks: **Exit game** / **Log out** / Cancel. Posts *character, level, zone, time played this session, levels gained* |
-| **...** or right-click | Menu: send level, test, exit, log out, lock/unlock, reset position, hide |
+| **Exit** | Opens a window: **Exit game** / **Log out** / Cancel. Posts *character, level, zone, time played, levels gained, achievements, deaths* (not in combat) |
+| **...** or right-click | Menu: send level, test, exit/log out, lock/unlock, reset position, hide |
 | Move | Drag the bar (unless locked) |
 
 Commands: `/tw sync`, `/tw test`, `/tw exit`, `/tw logout`, `/tw show`, `/tw hide`,
 `/tw lock`, `/tw unlock`, `/tw reset`, `/tw auto`, `/tw popup`, `/tw status`, `/tw help`.
 
-**While playing, posted automatically:**
+**While playing, one click to post:**
 - ⚔️ **Level up**
 - 🏆 **Achievement:** the name and points (only ones new to the account)
 - 💀 **Death:** zone and what killed you (a mob, a player, falling, drowning…)
 
-The addon waits until you're out of combat, then reloads the UI by itself (a short
-loading screen). Events a few seconds apart share one reload.
-Turn it off with `/tw auto`; then a popup asks "Send now / Later" instead.
+A popup asks **Send now / Later**. "Send now" reloads the UI (a short loading screen)
+and the group gets the message. WoW Forever doesn't let addons reload without a click,
+so it has to be a click. In combat, the popup comes back when combat ends.
+"Later" keeps it, and it's sent at your next Sync, reload, or exit.
+`/tw popup` turns the popup off. `/tw auto` tries sending without a click
+(experimental; WoW usually blocks it).
+
+If WoW ever blocks TestWoW, the addon says in chat exactly which action was blocked.
 
 **End of session:** when the game closes, the group gets one summary:
 *character, level, zone, time played this session, levels gained (e.g. +3, 27 → 30),
