@@ -1,4 +1,4 @@
--- TestWoW 0.5.0
+-- TestWoW 0.5.1
 --
 -- WoW addons cannot talk to the internet. This addon writes "FB1|..." lines into
 -- its SavedVariables file. A small program on this PC (forever_battle.py) watches
@@ -19,7 +19,7 @@
 --   FB1|D|id|unix|name|class|level|killer|zone                   death
 
 local PREFIX = "FB1|"
-local VERSION = "0.5.0"
+local VERSION = "0.5.1"
 
 TestWoWDB = TestWoWDB or {}
 
@@ -200,42 +200,76 @@ local function testNow()
 	reloadNow()
 end
 
-local function recordExit()
-	local line, seconds = sessionLine("Q")
-	remember(line)
-	say(string.format("Session %s saved. It is posted to Telegram when the game closes.", formatDuration(seconds)))
+-- WoW does not let addons call Quit() or Logout(): it blocks them. Only secure buttons
+-- may run /quit or /logout. So the Exit window has secure buttons that run those
+-- commands, and our PreClick only notes "the player chose Exit". The session line is
+-- written at PLAYER_LOGOUT: "Q" (post now) right after Exit, otherwise "E" (post when
+-- WoW has closed). A cancelled quit countdown therefore posts nothing.
+
+local function markExit()
+	TestWoWDB.exitAt = time()
 end
 
-local function exitGame(mode)
-	recordExit()
-	if mode == "logout" then
-		Logout()
-	else
-		Quit()
+local function secureCommandButton(parent, text, command)
+	local b = CreateFrame("Button", nil, parent, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+	b:SetSize(100, 24)
+	b:SetText(text)
+	b:SetAttribute("type", "macro")
+	b:SetAttribute("macrotext", command)
+	-- Newer clients run secure clicks on key down or up depending on a setting; accept both.
+	b:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+	b:SetScript("PreClick", markExit)
+	return b
+end
+
+local exitFrame
+
+local function makeExitFrame()
+	local f = CreateFrame("Frame", "TestWoWExit", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+	f:SetSize(350, 112)
+	f:SetPoint("CENTER", UIParent, "CENTER", 0, 140)
+	f:SetFrameStrata("DIALOG")
+	f:EnableMouse(true)
+	if f.SetBackdrop then
+		f:SetBackdrop({
+			bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+			edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+			tile = true, tileSize = 32, edgeSize = 24,
+			insets = { left = 6, right = 6, top = 6, bottom = 6 },
+		})
 	end
-end
+	f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	f.text:SetPoint("TOP", f, "TOP", 0, -18)
+	f.text:SetWidth(320)
 
-StaticPopupDialogs["TESTWOW_EXIT"] = {
-	text = "TestWoW\n\nLeave and post your session to Telegram?\n%s",
-	button1 = "Exit game",
-	button2 = "Cancel",
-	button3 = "Log out",
-	OnAccept = function()
-		exitGame("quit")
-	end,
-	OnAlt = function()
-		exitGame("logout")
-	end,
-	timeout = 0,
-	whileDead = true,
-	hideOnEscape = true,
-	preferredIndex = 3,
-}
+	local quit = secureCommandButton(f, "Exit game", "/quit")
+	quit:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 14)
+	local logout = secureCommandButton(f, "Log out", "/logout")
+	logout:SetPoint("BOTTOM", f, "BOTTOM", 0, 14)
+	local cancel = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	cancel:SetSize(100, 24)
+	cancel:SetText("Cancel")
+	cancel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 14)
+	cancel:SetScript("OnClick", function()
+		if not InCombatLockdown() then
+			f:Hide()
+		end
+	end)
+	f:Hide()
+	return f
+end
 
 local function askExit()
+	if InCombatLockdown() then
+		say("Leave combat first. (Your session is also posted if you exit the normal way.)")
+		return
+	end
+	exitFrame = exitFrame or makeExitFrame()
 	local name, _, level = identity()
 	local seconds = sessionInfo()
-	StaticPopup_Show("TESTWOW_EXIT", string.format("%s, level %d, played %s", name, level, formatDuration(seconds)))
+	exitFrame.text:SetText(string.format("Leave and post your session to Telegram?\n\n%s, level %d, played %s",
+		name, level, formatDuration(seconds)))
+	exitFrame:Show()
 end
 
 ------------------------------------------------------------------------
@@ -395,7 +429,7 @@ local function placeBar()
 end
 
 local function startDrag()
-	if TestWoWDB.locked then
+	if TestWoWDB.locked or InCombatLockdown() then
 		return
 	end
 	dragged = true
@@ -510,8 +544,7 @@ local function makeMenu()
 
 	item(function() return "Send my level now" end, syncNow)
 	item(function() return "Send test message" end, testNow)
-	item(function() return "Exit game + post session" end, function() exitGame("quit") end)
-	item(function() return "Log out + post session" end, function() exitGame("logout") end)
+	item(function() return "Exit / log out + post session" end, askExit)
 	item(function() return TestWoWDB.locked and "Unlock position" or "Lock position" end, function()
 		TestWoWDB.locked = not TestWoWDB.locked
 		say(TestWoWDB.locked and "Bar locked." or "Bar unlocked. Drag it to move.")
@@ -552,7 +585,8 @@ local function makeBar()
 		{ "TestWoW: Sync", "Send my current level to Telegram.", "(reloads the UI)" })
 	sync:SetPoint("LEFT", bar, "LEFT", 0, 0)
 	local exit = makeButton(bar, "Exit", 64, askExit,
-		{ "TestWoW: Exit", "Quit or log out and post your play session", "(character, level, time played)." })
+		{ "TestWoW: Exit", "Exit the game or log out, and post your play session",
+			"(character, level, time played, levels, achievements, deaths)." })
 	exit:SetPoint("LEFT", sync, "RIGHT", 4, 0)
 	local more = makeButton(bar, "...", 28, toggleMenu, { "TestWoW", "Options: test, lock, hide." })
 	more:SetPoint("LEFT", exit, "RIGHT", 4, 0)
@@ -594,7 +628,7 @@ end
 
 local function help()
 	say("/tw sync - send your level now     /tw test - test message")
-	say("/tw exit - quit game + post session     /tw logout - log out + post session")
+	say("/tw exit - exit or log out + post session (a normal exit posts it too)")
 	say("/tw show | hide - show/hide the bar     /tw lock | unlock - lock its position")
 	say("/tw reset - move the bar back to the top of the screen")
 	say("/tw auto - auto-send level-ups, achievements, deaths on/off (reloads after combat)")
@@ -610,10 +644,8 @@ SlashCmdList.TESTWOW = function(raw)
 		syncNow()
 	elseif text == "test" then
 		testNow()
-	elseif text == "exit" or text == "quit" then
-		exitGame("quit")
-	elseif text == "logout" or text == "camp" then
-		exitGame("logout")
+	elseif text == "exit" or text == "quit" or text == "logout" or text == "camp" then
+		askExit()
 	elseif text == "show" then
 		TestWoWDB.hideBar = false
 		refreshBar()
@@ -705,7 +737,9 @@ frame:SetScript("OnEvent", function(_, event, ...)
 			s.seen = time()
 		end
 		TestWoWDB.ends = TestWoWDB.ends or {}
-		TestWoWDB.ends[playerName()] = (sessionLine("E"))
+		local chose = TestWoWDB.exitAt and time() - TestWoWDB.exitAt < 30
+		TestWoWDB.exitAt = nil
+		TestWoWDB.ends[playerName()] = (sessionLine(chose and "Q" or "E"))
 		return
 	end
 	if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
